@@ -347,8 +347,26 @@ def test_verify_session_makes_one_authenticated_request(monkeypatch):
             seen["day"] = day
 
     monkeypatch.setattr(myfitnesspal, "Client", FakeClient)
+    monkeypatch.setattr(server, "has_renewable_session", lambda c: seen.setdefault("renew", c) or True)
     remote.verify_session(COOKIES)
-    assert seen["jar"] == COOKIES and seen["day"].year >= 2026
+    assert seen["jar"] == COOKIES and seen["day"].year >= 2026 and seen["renew"] == COOKIES
+
+
+def test_verify_session_rejects_a_diary_only_session(monkeypatch):
+    """_mfp_session alone reads the diary but can never be renewed: refuse it."""
+    import myfitnesspal
+
+    class Reading:
+        def __init__(self, cookiejar):
+            pass
+
+        def get_date(self, day):
+            pass
+
+    monkeypatch.setattr(myfitnesspal, "Client", Reading)
+    monkeypatch.setattr(server, "has_renewable_session", lambda c: False)
+    with pytest.raises(remote.SessionNotRenewable, match="session-token"):
+        remote.verify_session(COOKIES)
 
 
 def test_verify_session_propagates_rejection(monkeypatch):

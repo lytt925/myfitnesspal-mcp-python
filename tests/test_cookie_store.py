@@ -3,7 +3,7 @@ from __future__ import annotations
 
 import json
 import sys
-from datetime import datetime, timedelta, timezone
+from datetime import datetime, timedelta
 
 import pytest
 
@@ -44,15 +44,20 @@ def test_missing_file(cookies_file):
     assert server._cookies_file_age() is None
 
 
-@pytest.mark.parametrize("age,usable", [
-    (timedelta(days=0), True),
-    (timedelta(days=29, hours=23), True),
-    (timedelta(days=30, minutes=1), False),
-    (timedelta(days=400), False),
-])
-def test_thirty_day_expiry(cookies_file, age, usable):
+@pytest.mark.parametrize("age", [timedelta(0), timedelta(days=30, minutes=1), timedelta(days=400)])
+def test_file_age_never_expires_a_session(cookies_file, age):
+    """Only MFP decides a session is dead; an old file is still tried."""
     write_cookies(cookies_file, age=age)
-    assert (server.load_cookies() == COOKIES) is usable
+    assert server.load_cookies() == COOKIES
+
+
+def test_an_export_file_copied_in_by_hand_is_named_as_such(cookies_file, caplog):
+    import logging
+
+    caplog.set_level(logging.WARNING, logger="mfp_mcp")
+    write_raw(cookies_file, COOKIES)  # flat export-cookies output, not the store format
+    assert server.load_cookies() is None
+    assert "import-cookies" in caplog.text
 
 
 @pytest.mark.parametrize("payload", [
@@ -65,7 +70,8 @@ def test_thirty_day_expiry(cookies_file, age, usable):
     {"cookies": COOKIES},                                   # no saved_at
     {"cookies": COOKIES, "saved_at": "yesterday-ish"},      # unparsable timestamp
     {"cookies": COOKIES, "saved_at": None},
-    {"cookies": COOKIES, "saved_at": datetime.now(timezone.utc).isoformat()},  # tz-aware
+    {"cookies": {}, "saved_at": datetime.now().isoformat()},
+    {"cookies": "a=b", "saved_at": datetime.now().isoformat()},
 ])
 def test_unusable_files_yield_none_instead_of_raising(cookies_file, payload):
     write_raw(cookies_file, payload)

@@ -356,3 +356,24 @@ def test_set_cookie_parsing(header, expected):
 @pytest.mark.parametrize("header", ["", "no-equals-sign", "=value", "  =  ; Path=/", ";"])
 def test_malformed_set_cookie_headers_are_ignored(header):
     assert server._parse_set_cookie(header) is None
+
+
+@pytest.mark.parametrize("resp,expected", [
+    (_Resp({}, []), "no active login"),
+    (_Resp({"user": {}}, []), "re-issued no cookies"),
+])
+def test_unrenewed_refreshes_are_warnings_that_say_why(cookie_file, monkeypatch, caplog, resp, expected):
+    import logging
+
+    caplog.set_level(logging.INFO, logger="mfp_mcp")
+    _write(cookie_file, datetime.now() - timedelta(days=2))
+    _patch_get(monkeypatch, resp)
+    server.maybe_refresh_session(OLD)
+    [record] = [r for r in caplog.records if "Session refresh" in r.getMessage()]
+    assert record.levelname == "WARNING" and expected in record.getMessage()
+
+
+@pytest.mark.parametrize("body,renewable", [({"user": {}}, True), ({}, False)])
+def test_has_renewable_session(monkeypatch, body, renewable):
+    _patch_get(monkeypatch, _Resp(body))
+    assert server.has_renewable_session(OLD) is renewable

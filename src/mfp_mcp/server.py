@@ -118,14 +118,21 @@ def load_cookies() -> Optional[Dict[str, str]]:
     try:
         with open(COOKIES_FILE, "r") as f:
             cookie_data = json.load(f)
-        
-        # Check if cookies are less than 30 days old
-        saved_at = datetime.fromisoformat(cookie_data.get("saved_at", "2000-01-01"))
-        if datetime.now() - saved_at > timedelta(days=30):
-            logger.info("Stored cookies are expired (>30 days old)")
+
+        if isinstance(cookie_data, dict) and "cookies" not in cookie_data:
+            logger.warning(
+                f"{COOKIES_FILE} is not in the server's format (an export-cookies "
+                "output copied in by hand?). Load it with: import-cookies FILE"
+            )
             return None
-        
-        return cookie_data.get("cookies")
+        # No age limit: whether a session still works is MFP's call, and a dead
+        # one is caught by the authenticated request in get_mfp_client. saved_at
+        # must still parse, since it drives the refresh throttle.
+        datetime.fromisoformat(cookie_data["saved_at"])
+        cookies = cookie_data["cookies"]
+        if not isinstance(cookies, dict) or not cookies:
+            raise ValueError("no cookies in file")
+        return cookies
     except Exception as e:
         logger.warning(f"Failed to load cookies: {e}")
         return None
@@ -571,13 +578,8 @@ def _is_deleted(attrs: Dict[str, str]) -> bool:
     return False
 
 
-def _fetch_refreshed_session(cookies: Dict[str, str]) -> Optional[Dict[str, str]]:
-    """Ask MFP to re-issue the session cookies; return the new ones.
-
-    Returns None when MFP reports no active session (empty JSON body), so a
-    dead session can never overwrite a stored one. Cookies being cleared
-    (empty value or already-expired) are ignored.
-    """
+def _get_auth_session(cookies: Dict[str, str]):
+    """GET NextAuth's session endpoint with these cookies. Raises on HTTP errors."""
     import requests
 
     r = requests.get(
@@ -587,6 +589,27 @@ def _fetch_refreshed_session(cookies: Dict[str, str]) -> Optional[Dict[str, str]
         timeout=20,
     )
     r.raise_for_status()
+    return r
+
+
+def has_renewable_session(cookies: Dict[str, str]) -> bool:
+    """True if MFP's NextAuth sees a live login in these cookies.
+
+    The diary pages also accept the legacy `_mfp_session` cookie on its own, so
+    a set can read the diary while its session-token is missing or dead. Such a
+    session can never be re-issued and silently dies. Raises on HTTP errors.
+    """
+    return bool(_get_auth_session(cookies).json())
+
+
+def _fetch_refreshed_session(cookies: Dict[str, str]) -> Optional[Dict[str, str]]:
+    """Ask MFP to re-issue the session cookies; return the new ones.
+
+    Returns None when MFP reports no active session (empty JSON body), so a
+    dead session can never overwrite a stored one. Cookies being cleared
+    (empty value or already-expired) are ignored.
+    """
+    r = _get_auth_session(cookies)
     if not r.json():
         return None
     updated: Dict[str, str] = {}
@@ -629,8 +652,18 @@ def maybe_refresh_session(
     _last_refresh_attempt = time.monotonic()
     try:
         updated = _fetch_refreshed_session(cookies)
+        if updated is None:
+            logger.warning(
+                "Session refresh: MFP reports no active login for the stored cookies "
+                "(session-token missing or expired), so it cannot be renewed. The diary "
+                "may still work for now; import fresh cookies before it stops."
+            )
+            return cookies
         if not updated:
-            logger.info("MFP returned no active session; not refreshing")
+            logger.warning(
+                "Session refresh: MFP confirmed the login but re-issued no cookies; "
+                "keeping the current ones."
+            )
             return cookies
         merged = {**cookies, **updated}
         save_cookies(merged)

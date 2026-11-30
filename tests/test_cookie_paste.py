@@ -81,6 +81,17 @@ def test_rejected_by_mfp_is_not_saved(client, stored, monkeypatch):
     assert not stored.exists()
 
 
+def test_unrenewable_paste_explains_why_and_is_not_saved(client, stored, monkeypatch):
+    def not_renewable(_):
+        raise remote.SessionNotRenewable(remote.NOT_RENEWABLE_MESSAGE)
+
+    monkeypatch.setattr(remote, "verify_session", not_renewable)
+    r = client.post("/session", content=GOOD, headers=AUTH)
+    message = r.json()["message"]
+    assert r.status_code == 400 and "session-token" in message and "Nothing was saved" in message
+    assert not stored.exists()
+
+
 def test_paste_without_login_cookie_is_rejected(client, stored, monkeypatch):
     monkeypatch.setattr(remote, "verify_session", lambda c: pytest.fail("must not verify"))
     r = client.post("/session", content="_ga=1; foo=bar", headers=AUTH)

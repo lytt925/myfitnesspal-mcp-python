@@ -214,6 +214,10 @@ async def save_pasted_session(scope, receive, send) -> None:
         return
     try:
         await asyncio.to_thread(verify_session, cookies)
+    except SessionNotRenewable:
+        logger.warning("Pasted session rejected: no renewable login behind it")
+        await _json_reply(send, 400, False, f"{NOT_RENEWABLE_MESSAGE} Nothing was saved.")
+        return
     except Exception as e:
         logger.warning(f"Pasted session rejected by MyFitnessPal: {type(e).__name__}")
         await _json_reply(
@@ -350,8 +354,24 @@ def collect_browser_cookies(browser: str = "auto") -> Dict[str, str]:
     return cookies
 
 
+class SessionNotRenewable(RuntimeError):
+    """The cookies read the diary, but MFP's login session behind them is gone."""
+
+
+NOT_RENEWABLE_MESSAGE = (
+    "These cookies can read the diary, but MyFitnessPal reports no active login "
+    "behind them (the __Secure-next-auth.session-token cookie is missing or "
+    "expired), so the server could not keep the session alive and it would stop "
+    "working within weeks. Log out and back into myfitnesspal.com, then copy or "
+    "export the cookies again."
+)
+
+
 def verify_session(cookies: Dict[str, str]) -> None:
-    """Make one real MFP request with these cookies. Raises on failure."""
+    """Prove these cookies read the diary AND carry a renewable login.
+
+    Raises on failure; SessionNotRenewable for the second case.
+    """
     import cloudscraper
     import myfitnesspal
     import requests
@@ -363,6 +383,8 @@ def verify_session(cookies: Dict[str, str]) -> None:
     cloudscraper.create_scraper = lambda **kw: requests.Session()
     client = myfitnesspal.Client(cookiejar=server.dict_to_cookiejar(cookies))
     client.get_date(date.today())
+    if not server.has_renewable_session(cookies):
+        raise SessionNotRenewable(NOT_RENEWABLE_MESSAGE)
 
 
 def export_cookies(browser: str) -> None:
