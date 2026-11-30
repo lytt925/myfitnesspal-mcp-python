@@ -49,6 +49,9 @@ dependencies = [
     "browser-cookie3>=0.19.0",
     "pint>=0.22",
     "cryptography>=41.0.0",
+    # mfp_search_food parses the web search HTML with lxml (unit-aware energy,
+    # kJ-safe). lxml already arrives via myfitnesspal, but we import it directly.
+    "lxml>=4.9.0",
 ]
 
 [project.optional-dependencies]

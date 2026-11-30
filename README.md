@@ -181,9 +181,12 @@ that require an OAuth flow cannot use it.
 | Tool | Type | Description |
 |------|------|-------------|
 | `mfp_get_diary` | Read | Get food diary entries for any date |
+| `mfp_get_food_entries` | Read | List a day's individual food entries with the time each was eaten |
 | `mfp_search_food` | Read | Search the MyFitnessPal food database |
 | `mfp_get_food_details` | Read | Get detailed nutrition info for a food item |
 | `mfp_add_food_to_diary` | Write | Add a food item to your diary for a specific meal and date |
+| `mfp_list_meals` | Read | List the account's configured meal names (incl. renamed/custom) for use with `mfp_add_food_to_diary` |
+| `mfp_quick_add` | Write | Quick Add raw calories (+ optional macros) with no food lookup |
 | `mfp_remove_food_from_diary` | Write | Remove a logged entry from your diary |
 | `mfp_create_custom_food` | Write | Create a private custom food with a full nutrition panel |
 | `mfp_list_own_foods` | Read | List your own custom foods (private ones do not appear in search) |
@@ -191,8 +194,8 @@ that require an OAuth flow cannot use it.
 | `mfp_get_measurements` | Read | Get weight/body measurement history |
 | `mfp_set_measurement` | Write | Log a new weight or body measurement |
 | `mfp_get_exercises` | Read | Get logged exercises (cardio & strength) |
-| `mfp_get_goals` | Read | Get daily nutrition goals |
-| `mfp_set_goals` | Write | Update daily nutrition goals |
+| `mfp_get_goals` | Read | Get nutrition goals (per-day with `all_days`) |
+| `mfp_set_goals` | Write | Update nutrition goals (whole week or a single day) |
 | `mfp_get_water` | Read | Get water intake for a date |
 | `mfp_set_water` | Write | Log water intake for a date |
 | `mfp_get_steps` | Read | Get daily step counts synced from Apple Health / devices |
@@ -265,11 +268,31 @@ Get food diary for a specific date.
 - `date` (optional): YYYY-MM-DD format, defaults to today
 - `response_format`: "markdown" or "json"
 
+### mfp_get_food_entries
+List a day's individual food entries, one record per logged food, with the times MyFitnessPal stores for each.
+- `date` (optional): YYYY-MM-DD format, defaults to today
+- `response_format`: "markdown" or "json"
+
+Each entry has `id`, `meal`, `name`, `brand`, `quantity`, `unit`, `energy`, `energy_unit`, macros (plus `fiber`, `sodium`, `sugar`), and four time fields. The `id` is the entry's v2 diary id: pass it as `entry_id` to `mfp_remove_food_from_diary` to delete exactly that entry.
+
+| Field | Example | Meaning |
+|-------|---------|---------|
+| `consumed_at` | `15:45:00` | Time of day chosen in the app. No time zone. |
+| `logged_at` | `2026-01-15T14:45:28+00:00` | When the entry was logged, in UTC |
+| `logged_at_offset` | `+01:00` | UTC offset of the device that logged it |
+| `created_at` | `2026-01-15T14:45:29Z` | When MyFitnessPal created the entry, in UTC |
+
+`consumed_at`, `logged_at` and `logged_at_offset` can all be `null`: MyFitnessPal does not store a time for every entry. `created_at` is always set but is not a reliable substitute for the eating time.
+
 ### mfp_search_food
 Search the MyFitnessPal food database.
 - `query` (required): Search term
 - `limit` (optional): Max results (default 10, max 50)
 - `response_format`: "markdown" or "json"
+
+Each result has `mfp_id`, `name`, `brand`, `calories`, `energy`, `energy_unit` and `verified`. `calories` is always kcal. `energy` and `energy_unit` (`calories` or `kilojoules`) carry the value the way the account displays it, so on a kilojoule account `energy` is the kJ figure and `calories` is that figure converted.
+
+**Changed from earlier versions:** results no longer include `serving` (it cost one extra request per result; `mfp_get_food_details` returns the serving sizes), and they add `energy`, `energy_unit` and `verified`. A search made with an expired session now returns an error instead of `count: 0`.
 
 ### mfp_get_food_details
 Get detailed nutrition for a food item.
@@ -279,14 +302,30 @@ Get detailed nutrition for a food item.
 ### mfp_add_food_to_diary
 Add a food item to your diary for a specific meal and date.
 - `mfp_id` (required): MyFitnessPal food ID from search results (use `mfp_search_food` first)
-- `meal` (optional): Meal name - "Breakfast", "Lunch", "Dinner", or "Snacks" (default: "Breakfast")
+- `meal` (optional): Meal to log under (default: "Breakfast"). Matched case-insensitively against the account's own meals — the defaults (Breakfast, Lunch, Dinner, Snacks), renamed or localized ones, and custom meals — and posted with the account's exact spelling. A name that matches none of them is rejected with the list of valid meals, because MyFitnessPal would otherwise file the entry under the first meal without an error. Use `mfp_list_meals` to see the account's meals.
 - `date` (optional): YYYY-MM-DD format (default: today)
 - `quantity` (optional): Number of servings (default: 1.0)
 - `unit` (optional): Unit/serving size description (e.g., "1 cup", "100g")
 
+The first call reads the diary page once to learn the account's meal names (cached for a few minutes).
+
 **Example workflow:**
 1. Use `mfp_search_food` to find a food item and get its `mfp_id`
 2. Use `mfp_add_food_to_diary` with the `mfp_id` to add it to your diary
+
+### mfp_list_meals
+List the account's configured meal names, in diary order and spelled the way the account defines them (for example `Breakfast`, a localized `Almoço`, or a custom `During Ride`). These are the values `mfp_add_food_to_diary` accepts for `meal`.
+- `response_format`: "markdown" or "json"
+
+### mfp_quick_add
+Quick Add raw calories (and optional carbs/protein/fat) with no food lookup — the equivalent of MyFitnessPal's "Quick Add". Use it to log an energy/macro total directly when you don't have or don't need a specific food (a rough restaurant meal, a ride-fuel total). The entry is backed by a throwaway food that's deleted after logging, so it doesn't clutter your food list (the entry keeps its own nutrition — the same way MFP's own Quick Add works).
+- `calories` (required): Calories to log, in kcal (behavior on kJ-unit accounts is unverified)
+- `carbohydrates` / `protein` / `fat` (optional): grams (fractions are fine, e.g. `7.5`)
+- `meal` (optional): Meal to log under (see `mfp_list_meals`; default "Breakfast")
+- `date` (optional): YYYY-MM-DD format (default: today)
+- `name` (optional): Label for the entry (default: "Quick Add")
+
+Returns the new entry's `entry_id`, which `mfp_remove_food_from_diary` accepts. `entry_id` can come back null (`add_food_to_diary` may return no id); use `mfp_get_food_entries` to find the entry. That id is valid until the entry is edited elsewhere: an edit can give the entry a new id (seen with the MyFitnessPal iOS app), and `mfp_remove_food_from_diary` then fails with `Error removing food: Remove failed for entry <id>: HTTP 404` for the old one. `mfp_get_food_entries` lists the entry's current id.
 
 ### mfp_create_custom_food
 Create a private custom food in your account. Returns the new food's `id`, which
@@ -331,8 +370,18 @@ food is referenced by a logged diary entry.
 - `food_id` (required): Food id from `mfp_create_custom_food` or `mfp_list_own_foods`
 
 ### mfp_remove_food_from_diary
-Remove a logged entry from your diary.
-- `entry_id` (required): Diary entry id (from `mfp_get_diary`)
+Remove one or more logged entries from your diary. Pass either `entry_id` (exact) or `name_contains` (by name).
+- `entry_id` (optional): The entry's v2 diary id; deletes exactly that entry. `mfp_add_food_to_diary` and `mfp_quick_add` return it when you log a food, and `mfp_get_food_entries` lists it as `id` for every entry of a day (`mfp_get_diary` does not include ids). When set, `name_contains`, `meal` and `max_matches` are ignored, and `date` is not used to find the entry.
+- `name_contains` (optional): Text to look for in the day's entries, case-insensitive. It is matched against each entry's line on the diary page, which includes the serving (e.g. `banana` or `0.5 cup rice`).
+- `meal` (optional): With `name_contains`, only match entries in this meal. Case-insensitive, and part of the meal's name is enough, so `lunch` also matches a custom meal named `Second Lunch`.
+- `max_matches` (optional): With `name_contains`, the most entries to delete in one call, taken in diary order (default: 1, max: 50)
+- `date` (optional): With `name_contains`, the day to search, in YYYY-MM-DD format (default: today)
+
+By id, an id MyFitnessPal does not have fails with `Error removing food: Remove failed for entry <id>: HTTP 404`. An entry's id can change when the entry is edited elsewhere (seen with the MyFitnessPal iOS app); `mfp_get_food_entries` lists the current one.
+
+By name, the response lists what was removed and reports `matched_count` and `remaining_matches_skipped`, so you can see when more entries matched than `max_matches` allowed. Those entries are listed with the diary page's numeric id, which is not the id `entry_id` takes. Two limits to know:
+- If nothing matches, nothing is deleted and `success` is `false`. A diary page that could not be read (a login page, for instance) gives the same result, so a no-match does not prove the entry is gone.
+- If a removal fails part-way through, the call returns only the error. Entries removed before it stay removed, so check the day with `mfp_get_food_entries`.
 
 ### mfp_get_measurements
 Get body measurement history.
@@ -352,16 +401,20 @@ Get exercise log for a date.
 - `response_format`: "markdown" or "json"
 
 ### mfp_get_goals
-Get daily nutrition goals.
+Get nutrition goals. By default returns the goal that applies on `date` (MyFitnessPal resolves the weekday for you).
 - `date` (optional): YYYY-MM-DD (default today)
+- `all_days` (optional): when true, return the full weekly breakdown — all 7 weekdays plus the default goal — for accounts that set different goals per day (Premium). Each row reports `energy` with its `energy_unit` (`calories` or `kilojoules`, as the account stores it), plus carbs, protein, fat, sodium, sugar and fiber.
 - `response_format`: "markdown" or "json"
 
 ### mfp_set_goals
-Update nutrition goals.
+Update nutrition goals. Read-modify-write: only the nutrients you pass change; the micronutrient targets, the exercise split, any per-meal goals, and (when setting one day) the other six days are all sent back as they were read.
+
+**Calories on their own rescale the macros.** If `calories` is the only value you pass, carbs, protein and fat are scaled by the same factor (rounded to whole grams), so the macro split is kept and the macros follow the new calories (to within whole-gram rounding) — the same thing MyFitnessPal's goal editor does. Pass any macro explicitly to set exact grams instead; nothing is rescaled then.
 - `calories` (optional): Daily calorie goal
 - `protein` (optional): Daily protein in grams
 - `carbohydrates` (optional): Daily carbs in grams
 - `fat` (optional): Daily fat in grams
+- `day` (optional): weekday to update (e.g. `monday`), for Premium accounts with different goals per day. Omit to set every day of the week (and the default) to the same values. Different goals per weekday are a MyFitnessPal Premium feature: after a per-day write the tool compares what MyFitnessPal saved with what was sent and returns an error if the weekday did not keep the value, rather than reporting success.
 
 ### mfp_get_water
 Get water intake for a date.
