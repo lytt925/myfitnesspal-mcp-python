@@ -1,7 +1,7 @@
 """Unit tests for mfp_search_food's unit-aware search (issue #25).
 
-Pure — no network. A fake client's session returns canned HTML for the search
-form (CSRF token) and the results page. The results fixture includes a
+Pure — no network. A fake client's session returns canned HTML for the
+results page of the single GET search request. The results fixture includes a
 kilojoules item, which is exactly what crashed the old library parser
 (`float("649 kilojoules")`).
 """
@@ -18,12 +18,6 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
 
 from mfp_mcp import server  # noqa: E402
 
-
-FORM_HTML = (
-    b'<html><body><form>'
-    b'<input type="hidden" name="authenticity_token" value="TOK123">'
-    b'</form></body></html>'
-)
 
 RESULTS_HTML = (
     "<html><body>Matching Foods:<ul>"
@@ -74,29 +68,26 @@ class _FakeResp:
 
 
 class _FakeSession:
-    def __init__(self, get_resp, post_resp):
-        self._get, self._post = get_resp, post_resp
-        self.posted = None
+    def __init__(self, resp):
+        self._resp = resp
+        self.requests = []
 
-    def get(self, url, timeout=None):
-        return self._get
+    def get(self, url, params=None, timeout=None):
+        self.requests.append(("GET", url, params))
+        return self._resp
 
     def post(self, url, data=None, timeout=None):
-        self.posted = data
-        return self._post
+        self.requests.append(("POST", url, data))
+        raise AssertionError("search must not POST the form (CSRF/_mfp_session clash)")
 
 
 class _FakeClient:
-    def __init__(self, get_resp, post_resp):
-        self.session = _FakeSession(get_resp, post_resp)
+    def __init__(self, resp):
+        self.session = _FakeSession(resp)
 
 
-def _client(results_html=RESULTS_HTML, form_html=FORM_HTML, results_status=200, form_status=200,
-            results_url=SEARCH_URL, form_url=SEARCH_URL):
-    return _FakeClient(
-        _FakeResp(form_status, form_html, form_url),
-        _FakeResp(results_status, results_html, results_url),
-    )
+def _client(results_html=RESULTS_HTML, results_status=200, results_url=SEARCH_URL):
+    return _FakeClient(_FakeResp(results_status, results_html, results_url))
 
 
 class TestParseEnergy:
@@ -166,19 +157,12 @@ class TestSearchFood:
         results = server.search_food(_client(), "x", limit=2)
         assert [r["mfp_id"] for r in results] == ["111", "222"]
 
-    def test_post_sends_token_and_query(self):
+    def test_single_get_with_query_param_and_no_post(self):
         client = _client()
-        server.search_food(client, "banana", limit=10)
-        posted = client.session.posted
-        assert posted["authenticity_token"] == "TOK123"
-        assert posted["search"] == "banana"
-        assert posted["meal"] == "0"
-        assert posted["date"]  # today's date, non-empty
-
-    def test_missing_csrf_token_raises(self):
-        client = _client(form_html=b"<html><body>no token here</body></html>")
-        with pytest.raises(RuntimeError, match="CSRF token"):
-            server.search_food(client, "x", limit=10)
+        server.search_food(client, "chicken breast", limit=10)
+        assert client.session.requests == [
+            ("GET", SEARCH_URL, {"search": "chicken breast"})
+        ]
 
     def test_no_results_returns_empty_list(self):
         # A results page with no matched-food items is an empty search, not an error.
@@ -191,12 +175,6 @@ class TestSearchFood:
         client = _client(results_html=LOGIN_HTML, results_url=LOGIN_URL)
         with pytest.raises(RuntimeError, match="login page"):
             server.search_food(client, "x", limit=10)
-
-    def test_login_redirect_on_form_fetch_raises_auth_error(self):
-        client = _client(form_html=LOGIN_HTML, form_url=LOGIN_URL)
-        with pytest.raises(RuntimeError, match="login page"):
-            server.search_food(client, "x", limit=10)
-        assert client.session.posted is None  # never posted the query
 
     def test_200_without_a_results_section_raises(self):
         # Not a login redirect, but not a results page either: don't report 0 foods.
@@ -235,14 +213,9 @@ class TestSearchFood:
         with pytest.raises(RuntimeError, match="search-results page"):
             server.search_food(_client(results_html=html), "x", limit=10)
 
-    def test_post_non_200_raises(self):
+    def test_non_200_raises(self):
         client = _client(results_status=500)
         with pytest.raises(RuntimeError, match="search request failed"):
-            server.search_food(client, "x", limit=10)
-
-    def test_form_page_error_raises(self):
-        client = _client(form_status=500)
-        with pytest.raises(RuntimeError, match="food-search page"):
             server.search_food(client, "x", limit=10)
 
     def test_four_digit_kilojoules_not_truncated(self):

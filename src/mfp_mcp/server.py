@@ -2338,10 +2338,17 @@ def _has_search_results_section(document) -> bool:
 def search_food(client, query: str, limit: int) -> List[Dict[str, Any]]:
     """Search MFP's food database, parsing energy unit-aware (kJ-safe).
 
-    Replicates the web search request python-myfitnesspal makes (GET the form for
-    its CSRF token, POST the query), then parses the result list ourselves.
-    Returns up to `limit` items: id, name, brand, calories (kcal), energy,
-    energy_unit, verified.
+    One GET of the web search page with the query in `?search=`, then parses
+    the result list ourselves. Returns up to `limit` items: id, name, brand,
+    calories (kcal), energy, energy_unit, verified.
+
+    Deliberately not the form POST python-myfitnesspal makes. Fetching the form
+    makes MFP set a fresh host-only `_mfp_session` (www.myfitnesspal.com)
+    beside the imported `.myfitnesspal.com` one, so the POST carries both; Rails
+    reads the stale one, the CSRF token no longer matches, the session is reset
+    and the POST is bounced through /account/login back to the empty form,
+    which then parsed as "0 results" (observed live, 2026-12-02). The GET needs
+    no CSRF token and returns the same results markup.
 
     Raises:
         RuntimeError: on an HTTP error, when the session is redirected to the
@@ -2349,25 +2356,8 @@ def search_food(client, query: str, limit: int) -> List[Dict[str, Any]]:
     """
     import lxml.html
 
-    search_url = f"{MFP_WEB_BASE}/food/search"
-    page = client.session.get(search_url, timeout=30)
-    if page.status_code != 200:
-        raise RuntimeError(f"Could not load the food-search page: HTTP {page.status_code}")
-    _raise_if_login_page(page)
-    form = lxml.html.document_fromstring(page.content.decode("utf-8", errors="replace"))
-    tokens = form.xpath("(//input[@name='authenticity_token']/@value)[1]")
-    if not tokens:
-        raise RuntimeError("Food-search page did not return a CSRF token")
-
-    response = client.session.post(
-        search_url,
-        data={
-            "authenticity_token": tokens[0],
-            "search": query,
-            "date": date.today().strftime("%Y-%m-%d"),
-            "meal": "0",
-        },
-        timeout=30,
+    response = client.session.get(
+        f"{MFP_WEB_BASE}/food/search", params={"search": query}, timeout=30
     )
     if response.status_code != 200:
         raise RuntimeError(f"Food search request failed: HTTP {response.status_code}")
